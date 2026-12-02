@@ -48,19 +48,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($count > 8) $error = 'Puedes adjuntar máximo 8 archivos.';
             $finfo = new finfo(FILEINFO_MIME_TYPE);
             $allowed = ['image/jpeg'=>'jpg','image/png'=>'png','image/webp'=>'webp','application/pdf'=>'pdf'];
-            $uploadDir = __DIR__ . '/uploads/donaciones';
-            if (!is_dir($uploadDir)) mkdir($uploadDir, 0755, true);
+            // Guardamos archivos en GridFS (MongoDB), no en el disco efímero de Render.
+            $bucket = $db->selectGridFSBucket(['bucketName' => 'donation_files']);
+            $uploadedIds = [];
             for ($i=0; $i<count($files['name']) && $error===''; $i++) {
                 if ($files['name'][$i] === '') continue;
                 if ($files['error'][$i] !== UPLOAD_ERR_OK) { $error = 'Uno de los archivos no se pudo subir.'; break; }
                 if ($files['size'][$i] > 10 * 1024 * 1024) { $error = 'Cada archivo debe pesar máximo 10 MB.'; break; }
+                if (!is_uploaded_file($files['tmp_name'][$i])) { $error = 'El archivo adjunto no es válido.'; break; }
                 $mime = $finfo->file($files['tmp_name'][$i]);
                 if (!isset($allowed[$mime])) { $error = 'Solo se permiten imágenes JPG, PNG, WEBP y documentos PDF.'; break; }
-                $filename = bin2hex(random_bytes(16)) . '.' . $allowed[$mime];
-                if (!move_uploaded_file($files['tmp_name'][$i], $uploadDir . '/' . $filename)) { $error = 'No se pudo guardar un archivo adjunto.'; break; }
-                $path = 'uploads/donaciones/' . $filename;
-                $uploadedAttachments[] = ['path'=>$path, 'name'=>basename($files['name'][$i]), 'mime'=>$mime];
-                if ($mime !== 'application/pdf' && $imagePath === null) $imagePath = $path;
+                $stream = fopen($files['tmp_name'][$i], 'rb');
+                if ($stream === false) { $error = 'No se pudo leer un archivo adjunto.'; break; }
+                try {
+                    $filename = bin2hex(random_bytes(16)) . '.' . $allowed[$mime];
+                    $fileId = $bucket->uploadFromStream($filename, $stream, [
+                        'metadata' => ['contentType' => $mime, 'uploadedBy' => (int)$_SESSION['user_id']]
+                    ]);
+                    $uploadedIds[] = $fileId;
+                    $path = 'archivo_donacion.php?id=' . (string)$fileId;
+                    $uploadedAttachments[] = ['path'=>$path, 'name'=>basename($files['name'][$i]), 'mime'=>$mime];
+                    if ($mime !== 'application/pdf' && $imagePath === null) $imagePath = $path;
+                } catch (Throwable $ex) {
+                    error_log('[RescatAlimentos] Error GridFS: ' . $ex->getMessage());
+                    $error = 'No se pudo almacenar el archivo. Inténtalo de nuevo.';
+                } finally {
+                    fclose($stream);
+                }
+            }
+            // Evita dejar archivos huérfanos cuando alguno de los adjuntos falla.
+            if ($error !== '') {
+                foreach ($uploadedIds as $fileId) {
+                    try { $bucket->delete($fileId); } catch (Throwable $ignored) {}
+                }
             }
         }
     }

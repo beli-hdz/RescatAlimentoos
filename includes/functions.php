@@ -129,7 +129,7 @@ function delete_center_cascade(Database $db, int $centerId): void {
  * Las fotos subidas por el usuario siempre tienen prioridad.
  */
 function donation_image_src(?string $imagePath, string $foodName = '', string $category = ''): string {
-    if ($imagePath && is_file(__DIR__ . '/../' . $imagePath)) return $imagePath;
+    if ($imagePath && (str_starts_with($imagePath, 'archivo_donacion.php?id=') || is_file(__DIR__ . '/../' . $imagePath))) return $imagePath;
 
     $raw = strtolower(trim($foodName . ' ' . $category));
     $name = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $raw) ?: $raw;
